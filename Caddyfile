@@ -1,3 +1,15 @@
-http://localhost:8080 {
+{
+	admin localhost:2019
+
+	servers {
+		# Keep the protocol constant between runs: no HTTP/3 upgrades.
+		protocols h1 h2
+	}
+}
+
+# Caddy issues a certificate for localhost from its local CA automatically.
+# Run `caddy trust` once (as administrator) so browsers accept it.
+https://localhost:8443 {
+	# Do not add `encode`: it is known to swallow 103 Early Hints responses.
 	reverse_proxy 127.0.0.1:3000
 }
