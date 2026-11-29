@@ -9,6 +9,7 @@ A minimal lab for comparing page loads with and without a `103 Early Hints` resp
 | HTTPS proxy on `https://localhost:8443` (HTTP/2) | Done |
 | Origin with synthetic delays and request logging | Done |
 | `early_hints` Caddy module with an on/off toggle | Done |
+| Per-load cache busting with `?run=<id>` | Done |
 | Page banner with toggle link and on-page timing readout | Not started |
 
 ## Goal
@@ -52,10 +53,23 @@ The hints are configured in the `Caddyfile`, one quoted `link` line per hint, wi
 
 ```caddyfile
 early_hints {
+	cache_bust_param run
 	link "</assets/style.css>; rel=preload; as=style"
 	link "</assets/hero.svg>; rel=preload; as=image"
 }
 ```
+
+### Cache busting with run IDs
+
+A load that finds the assets already in the browser cache doesn't show what Early Hints does. To make every load start cold without clearing the cache, add a run ID to the page URL: `?eh=1&run=a1b2`.
+
+- The module appends `?run=a1b2` to every hinted URL (`cache_bust_param run`).
+- The origin appends the same `?run=a1b2` to the asset URLs in the HTML.
+- A new run ID means asset URLs the browser has never seen, so nothing comes from the cache. Within one load, the hinted URL and the page's URL still match, so the preload is reused.
+- Reusing a run ID reuses the cached assets. That's a quick way to see a warm-cache load.
+- Without `run` (or with an invalid value), asset URLs are unchanged on both sides.
+
+Valid run IDs match `[A-Za-z0-9_-]{1,64}`. Both the module and the origin apply this rule, so their URLs always agree and a crafted value can't inject content into the `Link` header.
 
 ### Changing hints
 
@@ -67,14 +81,14 @@ early_hints {
 | Route | Delay | Cache-Control |
 |---|---|---|
 | `/` | `think` ms before sending HTML (default 1000, override with `?think=<ms>`, capped at 10000) | `no-store` |
-| `/assets/style.css` | 1000 ms | `max-age=2` |
-| `/assets/hero.svg` | 500 ms | `max-age=2` |
+| `/assets/style.css` | 1000 ms | `max-age=600` |
+| `/assets/hero.svg` | 500 ms | `max-age=600` |
 
 The HTML response also carries `Server-Timing: think;dur=<ms>`, and assets carry `Server-Timing: delay;dur=<ms>`.
 
 - **Think time is the window Early Hints can use.** Without hints, the browser finds the assets only after the HTML arrives. With hints, it fetches them while the origin is still "rendering".
 - **Hinted assets must be fresh in the HTTP cache.** Chrome stores Early Hints preloads in its HTTP cache, and the page reads them from there. With `no-store`, no cache headers, or only an `ETag`, Chrome requests the asset a second time and the gain is lost. Only a `max-age` (or another freshness lifetime) lets the page reuse the preload.
-- **`max-age` must outlast the think time.** The preload has to still be fresh when the HTML arrives and the page asks for the asset. With `max-age=2`, `think` values above about 2000 ms plus the asset delay will make the preload stale before it is used. Raise `max-age` for longer think times.
+- **`max-age` must outlast the think time.** The preload has to still be fresh when the HTML arrives and the page asks for the asset. Run IDs keep separate loads from sharing cached copies, so a long lifetime (600 s) is safe and covers any `think` value.
 - **Request logging:** the origin logs each request when it arrives and when it finishes, with millisecond timestamps, the path, `sec-fetch-dest` and the elapsed time.
 
 Asset delays and cache lifetimes are set in `origin/server.ts`.
@@ -83,12 +97,14 @@ Asset delays and cache lifetimes are set in `origin/server.ts`.
 
 Current:
 
-- `<link rel="stylesheet" href="/assets/style.css">` in `<head>`, so it blocks rendering.
-- `<img src="/assets/hero.svg" width="1200" height="600">` as the Largest Contentful Paint (LCP) element.
+- `<link rel="stylesheet" href="/assets/style.css{{assetQuery}}">` in `<head>`, so it blocks rendering.
+- `<img src="/assets/hero.svg{{assetQuery}}" width="1200" height="600">` as the Largest Contentful Paint (LCP) element.
+
+The origin replaces `{{assetQuery}}` with `?run=<id>` for a valid run ID, or with nothing.
 
 Still to add:
 
-- A banner that reads "Early Hints: ON" or "Early Hints: OFF", with a link that flips `eh` and keeps `think`.
+- A banner that reads "Early Hints: ON" or "Early Hints: OFF", with a link that flips `eh`, keeps `think`, and creates a new `run` ID on each click.
 - A small inline timing readout showing First Contentful Paint (FCP), LCP, and the start time of `style.css` relative to the HTML response start (`responseStart`). It is rendered into the page so two tabs can be compared at a glance, and nothing is sent anywhere.
 
 ## Setup
@@ -126,10 +142,12 @@ npm run dev          # origin on http://127.0.0.1:3000
 ./caddy run          # reads ./Caddyfile, serves https://localhost:8443
 ```
 
-Then open these two URLs, each in a fresh private window so no cached assets carry over:
+Then open these two URLs, using a new `run` value for every load so no cached assets carry over:
 
-- `https://localhost:8443/?eh=0`
-- `https://localhost:8443/?eh=1`
+- `https://localhost:8443/?eh=0&run=off1`
+- `https://localhost:8443/?eh=1&run=on1`
+
+For the next comparison, change the IDs (`off2`, `on2`, and so on). A private window is not needed.
 
 ## Verification
 
@@ -147,6 +165,7 @@ Then open these two URLs, each in a fresh private window so no cached assets car
    - Hints on: `style.css` and `hero.svg` are requested a few milliseconds after the page request, and each is requested **once**.
    - Hints off: both are requested only after the HTML response finishes.
    - An asset requested twice with hints on means the preload was not reused. Check its `Cache-Control`.
+   - No asset requests at all means the assets came from the cache. Use a new `run` ID.
 
 3. **Chrome DevTools Network panel**
    With hints on, the Initiator column shows `early-hints`, and the asset bars overlap the document's waiting time in the waterfall. Keep "Disable cache" off, because it bypasses the cache that preloads rely on.
