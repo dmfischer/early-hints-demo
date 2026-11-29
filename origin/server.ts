@@ -8,16 +8,24 @@ const port = Number(process.env.PORT ?? 3000);
 const DEFAULT_THINK_MS = 1000;
 const MAX_THINK_MS = 10_000;
 
-const page = await readFile(new URL('./index.html', import.meta.url));
+// Optional per-load run ID (?run=<id>), appended to every asset URL so each run
+// starts with assets that are not in the browser cache. Must match the
+// early_hints module's cache_bust_param rules so hinted and page URLs agree.
+const RUN_PARAM = 'run';
+const VALID_RUN_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+// index.html marks asset URLs with {{assetQuery}}, replaced per request.
+const pageTemplate = await readFile(new URL('./index.html', import.meta.url), 'utf8');
 
 // Each asset has a fixed synthetic delay before it is sent.
 const assets = new Map(
   await Promise.all(
     [
       // Hinted assets must be fresh in the HTTP cache, or Chrome fetches them again
-      // instead of reusing the Early Hints preload.
-      { path: '/assets/style.css', file: 'style.css', type: 'text/css; charset=utf-8', delayMs: 1000, cacheControl: 'max-age=2' },
-      { path: '/assets/hero.svg', file: 'hero.svg', type: 'image/svg+xml', delayMs: 500, cacheControl: 'max-age=2' },
+      // instead of reusing the Early Hints preload. Run IDs keep separate loads
+      // from sharing cached copies, so the lifetime can be generous.
+      { path: '/assets/style.css', file: 'style.css', type: 'text/css; charset=utf-8', delayMs: 1000, cacheControl: 'max-age=600' },
+      { path: '/assets/hero.svg', file: 'hero.svg', type: 'image/svg+xml', delayMs: 500, cacheControl: 'max-age=600' },
     ].map(async (asset) => {
       const body = await readFile(new URL(`./assets/${asset.file}`, import.meta.url));
       return [asset.path, { ...asset, body }] as const;
@@ -30,6 +38,11 @@ function parseThink(value: string | null): number {
   const ms = Number(value);
   if (!Number.isFinite(ms) || ms < 0) return DEFAULT_THINK_MS;
   return Math.min(Math.round(ms), MAX_THINK_MS);
+}
+
+// Returns "?run=<id>" for a valid run ID, or "" so asset URLs stay unchanged.
+function assetQuery(value: string | null): string {
+  return value !== null && VALID_RUN_ID.test(value) ? `?${RUN_PARAM}=${value}` : '';
 }
 
 function log(message: string): void {
@@ -55,6 +68,7 @@ const server = createServer(async (request, response) => {
 
   if (url.pathname === '/' || url.pathname === '/index.html') {
     const think = parseThink(url.searchParams.get('think'));
+    const page = pageTemplate.replaceAll('{{assetQuery}}', assetQuery(url.searchParams.get(RUN_PARAM)));
     await sleep(think);
     response.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',

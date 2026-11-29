@@ -16,7 +16,11 @@ https://localhost:8443 {
 	# Do not add `encode`: it is known to swallow 103 Early Hints responses.
 
 	# Sends a 103 for GET page navigations with ?eh=1.
+	# With ?run=<id> on the page URL, ?run=<id> is added to every hinted URL
+	# (the origin does the same for the page's asset URLs), so each run starts
+	# with an empty cache for these assets.
 	early_hints {
+		cache_bust_param run
 		link "</assets/style.css>; rel=preload; as=style"
 		link "</assets/hero.svg>; rel=preload; as=image"
 	}
