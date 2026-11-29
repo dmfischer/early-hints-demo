@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const port = Number(process.env.PORT ?? 3000);
 
 // Default server "think" time for the HTML page, overridable per request with ?think=<ms>.
-const DEFAULT_THINK_MS = 800;
+const DEFAULT_THINK_MS = 1000;
 const MAX_THINK_MS = 10_000;
 
 const page = await readFile(new URL('./index.html', import.meta.url));
@@ -14,8 +14,10 @@ const page = await readFile(new URL('./index.html', import.meta.url));
 const assets = new Map(
   await Promise.all(
     [
-      { path: '/assets/style.css', file: 'style.css', type: 'text/css; charset=utf-8', delayMs: 300 },
-      { path: '/assets/hero.svg', file: 'hero.svg', type: 'image/svg+xml', delayMs: 400 },
+      // Hinted assets must be fresh in the HTTP cache, or Chrome fetches them again
+      // instead of reusing the Early Hints preload.
+      { path: '/assets/style.css', file: 'style.css', type: 'text/css; charset=utf-8', delayMs: 1000, cacheControl: 'max-age=2' },
+      { path: '/assets/hero.svg', file: 'hero.svg', type: 'image/svg+xml', delayMs: 500, cacheControl: 'max-age=2' },
     ].map(async (asset) => {
       const body = await readFile(new URL(`./assets/${asset.file}`, import.meta.url));
       return [asset.path, { ...asset, body }] as const;
@@ -68,7 +70,7 @@ const server = createServer(async (request, response) => {
     await sleep(asset.delayMs);
     response.writeHead(200, {
       'Content-Type': asset.type,
-      'Cache-Control': 'no-store',
+      'Cache-Control': asset.cacheControl,
       'Server-Timing': `delay;dur=${asset.delayMs}`,
     });
     response.end(asset.body);
