@@ -6,7 +6,8 @@ Caddy sits in front of a deliberately slow Node origin. A custom Caddy module ca
 
 ```
 Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──▶ origin http://127.0.0.1:3000
-                     └─ early_hints module: 103 + Link headers when ?eh=1
+                     └─ early_hints module: run ID on every load,
+                        103 + Link headers when ?fast=1
 ```
 
 ## Current state
@@ -15,8 +16,8 @@ Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──▶ origin http
 |---|---|
 | HTTPS proxy over HTTP/2 on `https://localhost:8443` | Done |
 | Origin with synthetic delays (HTML, CSS, image) and request logging | Done |
-| `early_hints` Caddy module with an on/off toggle (`?eh=1`) | Done |
-| Per-load cache busting with run IDs (`?run=<id>`) | Done |
+| `early_hints` Caddy module with an on/off toggle (`?fast=1`) | Done |
+| Automatic per-load cache busting with generated run IDs | Done |
 | Page banner with toggle link and on-page timing readout | Not started |
 
 ## Repository layout
@@ -49,7 +50,7 @@ xcaddy build v2.11.9 --with github.com/dmfischer/early-hints-demo/caddy/earlyhin
 cd origin && npm install
 ```
 
-Rebuild Caddy after changing the Go code. Changes to the `Caddyfile` only need `./caddy reload`.
+Rebuild Caddy after changing the Go code, then restart it. `./caddy reload` only picks up `Caddyfile` changes and keeps running the old code. The module's tests run with `go test ./...` from `caddy/earlyhints`.
 
 ## Running
 
@@ -66,21 +67,27 @@ npm run dev        # origin on http://127.0.0.1:3000
 
 | Parameter | Effect |
 |---|---|
-| `eh=1` | Send a 103 Early Hints response (off by default) |
+| `fast=1` | Send a 103 Early Hints response (off by default). The name is set by `toggle_param` in the `Caddyfile`. |
 | `think=<ms>` | Origin delay before sending the HTML (default 1000, max 10000) |
-| `run=<id>` | Adds `?run=<id>` to the asset URLs in both the hints and the HTML, so a new ID means a cold cache for these assets. Allowed characters: letters, digits, `-`, `_` (up to 64). |
+| `run=<id>` | Optional. Without it, Caddy generates a new run ID for every load. Pass one to reuse it, for example to see a warm-cache load. Allowed characters: letters, digits, `-`, `_` (up to 64); an invalid value is replaced with a generated one. |
 
-Compare, using a new `run` ID for every load:
+### How cache busting works
 
-- `https://localhost:8443/?eh=0&run=off1`
-- `https://localhost:8443/?eh=1&run=on1`
+Every page load gets a run ID, with hints on or off. The `early_hints` module (`cache_bust_param run`) keeps a valid `?run=` from the URL, or generates a random one and adds it to the URL before the request reaches the origin. The module adds `?run=<id>` to every hinted URL, and the origin adds the same `?run=<id>` to the asset URLs in the HTML. Every load therefore uses asset URLs the browser hasn't seen, so nothing comes from the cache, while the preload still matches what the page asks for.
+
+To compare, just load each URL. Reloading is fine, because each load gets a new ID:
+
+- `https://localhost:8443/?fast=0`
+- `https://localhost:8443/?fast=1`
+
+To see a warm-cache load, pass the same `run` twice, for example `?fast=1&run=warm1`.
 
 With the default delays (think 1000 ms, CSS 1000 ms, image 500 ms), expect first paint at about 2000 ms with hints off and about 1000 ms with hints on.
 
 ## Checking that hints work
 
-- **curl:** `curl -sk --http2 -o /dev/null -D - -H "Sec-Fetch-Dest: document" "https://localhost:8443/?eh=1&run=x1"` shows `HTTP/2 103` with `link:` headers, then `HTTP/2 200`.
-- **Origin log:** with hints on, each asset is requested once, a few milliseconds after the page request and before the HTML finishes.
+- **curl:** `curl -sk --http2 -o /dev/null -D - -H "Sec-Fetch-Dest: document" "https://localhost:8443/?fast=1"` shows `HTTP/2 103` with `link:` headers that include `?run=<id>`, then `HTTP/2 200`.
+- **Origin log:** the page URL has a single `run=<id>`. With hints on, each asset is requested once with that same ID, a few milliseconds after the page request and before the HTML finishes.
 - **Chrome DevTools:** the Network panel's Initiator column shows `early-hints` for the hinted assets.
 
 See [docs/mvp-plan.md](docs/mvp-plan.md) for full verification steps.

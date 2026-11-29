@@ -6,12 +6,15 @@
 // parameter (?eh=1 by default), so the same page can be loaded with and
 // without hints.
 //
-// With cache_bust_param set, a valid run ID from the page URL (for example
-// ?run=a1b2) is appended to every hinted URL, so each run uses asset URLs that
-// are not in the browser cache yet.
+// With cache_bust_param set (for example to "run"), every page load gets a run
+// ID: a valid ?run=<id> from the page URL is kept, otherwise a random one is
+// generated and added to the URL before it reaches the origin. The ID is
+// appended to every hinted URL, and the origin adds the same ID to the page's
+// asset URLs, so each load uses asset URLs that are not in the browser cache.
 package earlyhints
 
 import (
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -45,10 +48,11 @@ type EarlyHints struct {
 	// Defaults to "eh".
 	ToggleParam string `json:"toggle_param,omitempty"`
 
-	// CacheBustParam is an optional query parameter (for example "run"). When the
-	// page URL carries a valid value for it, "<param>=<value>" is appended to the
-	// URL of every hinted link. Values must match [A-Za-z0-9_-]{1,64}; anything
-	// else is ignored and the links are sent unchanged.
+	// CacheBustParam is an optional query parameter (for example "run"). When set,
+	// each request keeps a valid value for it from its URL, or gets a newly
+	// generated one set on its URL, and "<param>=<value>" is appended to the URL
+	// of every hinted link. Valid values match [A-Za-z0-9_-]{1,64}; an invalid
+	// value is replaced. Leave it empty to turn cache busting off.
 	CacheBustParam string `json:"cache_bust_param,omitempty"`
 }
 
@@ -83,8 +87,9 @@ func (h *EarlyHints) Validate() error {
 
 // ServeHTTP sends the 103 when the request qualifies, then calls the next handler.
 func (h EarlyHints) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+	runID := h.getRunID(r)
+
 	if h.shouldHint(r) {
-		runID := h.runID(r)
 		header := w.Header()
 		for _, link := range h.Links {
 			header.Add("Link", withQuery(link, h.CacheBustParam, runID))
@@ -108,17 +113,25 @@ func (h EarlyHints) shouldHint(r *http.Request) bool {
 	return r.URL.Query().Get(h.ToggleParam) == "1"
 }
 
-// runID returns the request's cache-busting value, or "" if cache busting is
-// off or the value is missing or invalid.
-func (h EarlyHints) runID(r *http.Request) string {
+// getRunID returns the run ID for this request. A valid run ID already in the
+// URL query is kept. Otherwise a new one is generated and set on the request
+// URL (replacing any invalid value), so the origin sees exactly the ID that the
+// hints use. When cache busting is off it returns "" and leaves the URL alone.
+func (h EarlyHints) getRunID(r *http.Request) string {
 	if h.CacheBustParam == "" {
 		return ""
 	}
-	v := r.URL.Query().Get(h.CacheBustParam)
-	if !validRunID.MatchString(v) {
-		return ""
+
+	q := r.URL.Query()
+	if existing := q.Get(h.CacheBustParam); validRunID.MatchString(existing) {
+		return existing
 	}
-	return v
+
+	runID := rand.Text()
+	q.Set(h.CacheBustParam, runID)
+	r.URL.RawQuery = q.Encode()
+
+	return runID
 }
 
 // splitLink splits a Link header value of the form "<url>; params" into the

@@ -9,15 +9,17 @@ A minimal lab for comparing page loads with and without a `103 Early Hints` resp
 | HTTPS proxy on `https://localhost:8443` (HTTP/2) | Done |
 | Origin with synthetic delays and request logging | Done |
 | `early_hints` Caddy module with an on/off toggle | Done |
-| Per-load cache busting with `?run=<id>` | Done |
+| Automatic per-load cache busting with generated run IDs | Done |
 | Page banner with toggle link and on-page timing readout | Not started |
 
 ## Goal
 
 Load the same page in two modes through Caddy and see the difference:
 
-- **Hints on (`?eh=1`):** Caddy sends a `103 Early Hints` with fixed `Link` headers right away, then forwards the origin's slow `200`.
-- **Hints off (`?eh=0` or no parameter):** Caddy forwards the `200` only.
+- **Hints on (`?fast=1`):** Caddy sends a `103 Early Hints` with fixed `Link` headers right away, then forwards the origin's slow `200`.
+- **Hints off (`?fast=0` or no parameter):** Caddy forwards the `200` only.
+
+The toggle's name is set with `toggle_param fast` in the `Caddyfile`. The module's default is `eh`.
 
 The origin has no knowledge of Early Hints.
 
@@ -26,8 +28,9 @@ The origin has no knowledge of Early Hints.
 ```
 Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──http/1.1──▶ origin http://127.0.0.1:3000
                      │
-                     └─ early_hints module: on a GET page navigation with ?eh=1,
-                        send 103 with the configured Link headers, then proxy
+                     └─ early_hints module: give the request a run ID; on a GET page
+                        navigation with ?fast=1, send 103 with the configured Link
+                        headers (carrying the run ID), then proxy
 ```
 
 Constraints:
@@ -45,7 +48,7 @@ It sends a 103 only when all of these are true:
 
 - the method is `GET`
 - `Sec-Fetch-Dest` is `document` (a page navigation)
-- the toggle query parameter is `1` (`?eh=1` by default)
+- the toggle query parameter is `1` (`?fast=1` with this repository's `Caddyfile`)
 
 After the 103 it removes the `Link` headers again, so the final `200` is exactly what the origin sent.
 
@@ -54,6 +57,7 @@ The hints are configured in the `Caddyfile`, one quoted `link` line per hint, wi
 ```caddyfile
 early_hints {
 	cache_bust_param run
+	toggle_param fast
 	link "</assets/style.css>; rel=preload; as=style"
 	link "</assets/hero.svg>; rel=preload; as=image"
 }
@@ -61,20 +65,20 @@ early_hints {
 
 ### Cache busting with run IDs
 
-A load that finds the assets already in the browser cache doesn't show what Early Hints does. To make every load start cold without clearing the cache, add a run ID to the page URL: `?eh=1&run=a1b2`.
+A load that finds the assets already in the browser cache doesn't show what Early Hints does. To make every load start cold without clearing the cache, every page load gets a run ID automatically:
 
-- The module appends `?run=a1b2` to every hinted URL (`cache_bust_param run`).
-- The origin appends the same `?run=a1b2` to the asset URLs in the HTML.
+- The module (`cache_bust_param run`) keeps a valid `?run=` from the page URL. If there isn't one, or it's invalid, the module generates a random ID and sets it on the URL before the request reaches the origin. This happens with hints on or off, so both modes start cold.
+- The module appends `?run=<id>` to every hinted URL.
+- The origin reads `run` from the URL and appends the same `?run=<id>` to the asset URLs in the HTML.
 - A new run ID means asset URLs the browser has never seen, so nothing comes from the cache. Within one load, the hinted URL and the page's URL still match, so the preload is reused.
-- Reusing a run ID reuses the cached assets. That's a quick way to see a warm-cache load.
-- Without `run` (or with an invalid value), asset URLs are unchanged on both sides.
+- Passing the same `run` value yourself reuses the cached assets. That's a quick way to see a warm-cache load.
 
-Valid run IDs match `[A-Za-z0-9_-]{1,64}`. Both the module and the origin apply this rule, so their URLs always agree and a crafted value can't inject content into the `Link` header.
+Valid run IDs match `[A-Za-z0-9_-]{1,64}`. Generated IDs are 26 characters (A–Z and 2–7). An invalid value is replaced, never copied into a `Link` header, so a crafted value can't inject content. The origin applies the same rule as a second check.
 
 ### Changing hints
 
 - **Hint links:** edit the `Caddyfile` and run `caddy reload`. No rebuild is needed, because the links are configuration.
-- **Module logic (Go code):** rebuild the binary with xcaddy. `caddy reload` does not pick up code changes.
+- **Module logic (Go code):** rebuild the binary with xcaddy, then restart Caddy. `caddy reload` does not pick up code changes. Run the module's tests with `go test ./...` from `caddy/earlyhints`.
 
 ## Synthetic delays (origin)
 
@@ -104,7 +108,7 @@ The origin replaces `{{assetQuery}}` with `?run=<id>` for a valid run ID, or wit
 
 Still to add:
 
-- A banner that reads "Early Hints: ON" or "Early Hints: OFF", with a link that flips `eh`, keeps `think`, and creates a new `run` ID on each click.
+- A banner that reads "Early Hints: ON" or "Early Hints: OFF", with a link that flips `fast` and keeps `think`. The link should leave out `run`, so the module gives each load a new ID.
 - A small inline timing readout showing First Contentful Paint (FCP), LCP, and the start time of `style.css` relative to the HTML response start (`responseStart`). It is rendered into the page so two tabs can be compared at a glance, and nothing is sent anywhere.
 
 ## Setup
@@ -142,30 +146,31 @@ npm run dev          # origin on http://127.0.0.1:3000
 ./caddy run          # reads ./Caddyfile, serves https://localhost:8443
 ```
 
-Then open these two URLs, using a new `run` value for every load so no cached assets carry over:
+Then open these two URLs:
 
-- `https://localhost:8443/?eh=0&run=off1`
-- `https://localhost:8443/?eh=1&run=on1`
+- `https://localhost:8443/?fast=0`
+- `https://localhost:8443/?fast=1`
 
-For the next comparison, change the IDs (`off2`, `on2`, and so on). A private window is not needed.
+Each load gets a new run ID, so you can reload as often as you like, with no private window and no clearing the cache. To see a warm-cache load, pass the same run ID twice, for example `?fast=1&run=warm1`.
 
 ## Verification
 
 1. **Protocol check with curl**
 
    ```
-   curl -sk --http2 -o /dev/null -D - -H "Sec-Fetch-Dest: document" "https://localhost:8443/?eh=1"
+   curl -sk --http2 -o /dev/null -D - -H "Sec-Fetch-Dest: document" "https://localhost:8443/?fast=1"
    ```
 
-   Expected: `HTTP/2 103` with `link:` headers, then `HTTP/2 200` after the think time, with no `link:` header on the `200`. With `eh=0`, or without the `Sec-Fetch-Dest` header, only the `200` appears.
+   Expected: `HTTP/2 103` with `link:` headers whose URLs end in `?run=<id>`, then `HTTP/2 200` after the think time, with no `link:` header on the `200`. With `fast=0`, or without the `Sec-Fetch-Dest` header, only the `200` appears.
 
    On Windows, use Git Bash's `curl` (or pass `-o NUL`). The built-in `curl.exe` has no HTTP/2 support and fails Caddy's certificate revocation check.
 
 2. **Origin log**
-   - Hints on: `style.css` and `hero.svg` are requested a few milliseconds after the page request, and each is requested **once**.
+   - The page request shows a single `run=<id>`, even when you didn't pass one.
+   - Hints on: `style.css` and `hero.svg` are requested with that same `run` ID a few milliseconds after the page request, and each is requested **once**.
    - Hints off: both are requested only after the HTML response finishes.
-   - An asset requested twice with hints on means the preload was not reused. Check its `Cache-Control`.
-   - No asset requests at all means the assets came from the cache. Use a new `run` ID.
+   - An asset requested twice with hints on means the preload was not reused. Check its `Cache-Control`, and that the asset's `run` matches the page's.
+   - No asset requests at all means the assets came from the cache, which only happens if you passed a `run` ID that was already used.
 
 3. **Chrome DevTools Network panel**
    With hints on, the Initiator column shows `early-hints`, and the asset bars overlap the document's waiting time in the waterfall. Keep "Disable cache" off, because it bypasses the cache that preloads rely on.
