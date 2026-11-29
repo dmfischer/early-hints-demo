@@ -26,3 +26,6 @@ Thumbs.db
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Custom Caddy binary built with xcaddy
+/caddy.exe

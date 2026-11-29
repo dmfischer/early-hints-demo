@@ -1,13 +1,22 @@
-# Early Hints MVP Plan
+# Early Hints MVP
 
-A minimal lab for comparing page loads with and without a `103 Early Hints` response. Caddy is the proxy and sends a hardcoded hint. The origin is a small Node server with synthetic delays. A query parameter switches hints on and off.
+A minimal lab for comparing page loads with and without a `103 Early Hints` response. Caddy is the proxy, and a small custom Caddy module sends the hint. The origin is a Node server with synthetic delays. A query parameter switches hints on and off.
+
+## Status
+
+| Part | State |
+|---|---|
+| HTTPS proxy on `https://localhost:8443` (HTTP/2) | Done |
+| Origin with synthetic delays and request logging | Done |
+| `early_hints` Caddy module with an on/off toggle | Done |
+| Page banner with toggle link and on-page timing readout | Not started |
 
 ## Goal
 
 Load the same page in two modes through Caddy and see the difference:
 
-- **Hints on:** Caddy sends a `103 Early Hints` with a fixed `Link` header right away, then forwards the origin's slow `200`.
-- **Hints off:** Caddy forwards the `200` only.
+- **Hints on (`?eh=1`):** Caddy sends a `103 Early Hints` with fixed `Link` headers right away, then forwards the origin's slow `200`.
+- **Hints off (`?eh=0` or no parameter):** Caddy forwards the `200` only.
 
 The origin has no knowledge of Early Hints.
 
@@ -16,96 +25,94 @@ The origin has no knowledge of Early Hints.
 ```
 Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──http/1.1──▶ origin http://127.0.0.1:3000
                      │
-                     └─ on a page navigation with ?eh=1: send 103 with a hardcoded Link header, then proxy
+                     └─ early_hints module: on a GET page navigation with ?eh=1,
+                        send 103 with the configured Link headers, then proxy
 ```
 
 Constraints:
 
 - **HTTPS and HTTP/2 are required.** Chrome ignores a 103 sent over plain HTTP/1.1. Caddy serves `https://localhost:8443` with its local certificate authority. Run `caddy trust` once (with administrator or sudo rights) so the browser trusts the certificate.
-- **Pin the protocols to `h1 h2`.** This keeps the protocol the same across runs, with no switching to HTTP/3.
+- **Protocols are pinned to `h1 h2`.** This keeps the protocol the same across runs, with no switching to HTTP/3.
 - **Do not use the `encode` directive.** It is known to swallow 103 responses.
+- **Only one component sends a 103.** Chrome uses only the first 103 it receives, so the origin must not send its own.
 
-## Toggle
+## Early Hints module
 
-The toggle is a query parameter: `?eh=1` turns hints on. Leaving it out, or using `?eh=0`, turns them off.
+The module lives in `caddy/earlyhints/` and is compiled into a custom Caddy binary with xcaddy. See `caddy/earlyhints/README.md` for full details.
 
-- It is stateless and visible in the URL.
-- Both modes can be open side by side in two tabs.
-- curl can test either mode without cookies.
+It sends a 103 only when all of these are true:
 
-Caddy matches a `GET` that has `eh=1` and `Sec-Fetch-Dest: document`. For a match it:
+- the method is `GET`
+- `Sec-Fetch-Dest` is `document` (a page navigation)
+- the toggle query parameter is `1` (`?eh=1` by default)
 
-1. sets the `Link` header,
-2. sends `respond 103` (a 1xx response does not end the handler chain),
-3. removes `Link` so the final `200` matches what the origin sent,
-4. proxies to the origin.
+After the 103 it removes the `Link` headers again, so the final `200` is exactly what the origin sent.
 
-Every request goes through `reverse_proxy` to the origin.
+The hints are configured in the `Caddyfile`, one quoted `link` line per hint, with no commas between lines:
 
-### Hardcoded hint
-
+```caddyfile
+early_hints {
+	link "</assets/style.css>; rel=preload; as=style"
+	link "</assets/hero.svg>; rel=preload; as=image"
+}
 ```
-</assets/style.css>; rel=preload; as=style,
-</assets/hero.svg>; rel=preload; as=image; fetchpriority=high
-```
+
+### Changing hints
+
+- **Hint links:** edit the `Caddyfile` and run `caddy reload`. No rebuild is needed, because the links are configuration.
+- **Module logic (Go code):** rebuild the binary with xcaddy. `caddy reload` does not pick up code changes.
 
 ## Synthetic delays (origin)
 
-| Route | Delay | Headers |
+| Route | Delay | Cache-Control |
 |---|---|---|
-| `/` | `think` ms before sending HTML (default 800, override with `?think=<ms>`) | `cache-control: no-store`, `server-timing: think;dur=<ms>` |
-| `/assets/style.css` | 300 ms | `cache-control: no-store` |
-| `/assets/hero.svg` | 400 ms | `cache-control: no-store` |
+| `/` | `think` ms before sending HTML (default 1000, override with `?think=<ms>`, capped at 10000) | `no-store` |
+| `/assets/style.css` | 1000 ms | `max-age=2` |
+| `/assets/hero.svg` | 500 ms | `max-age=2` |
 
-- **Think time is the window Early Hints can use.** Without hints, the browser finds the CSS only after the HTML arrives. With hints, it fetches the CSS while the origin is still "rendering".
-- **Assets use `no-store`** so a cached copy doesn't make later loads look fast. Check early that Chrome still uses the hinted response with `no-store`. If it does not, use a fresh private window for each run instead.
-- **Request logging:** the origin logs each request with a millisecond timestamp, the path and `sec-fetch-dest`. This log is the clearest evidence that hints work.
+The HTML response also carries `Server-Timing: think;dur=<ms>`, and assets carry `Server-Timing: delay;dur=<ms>`.
 
-Asset delays can be set with environment variables, but the defaults above are enough for the MVP.
+- **Think time is the window Early Hints can use.** Without hints, the browser finds the assets only after the HTML arrives. With hints, it fetches them while the origin is still "rendering".
+- **Hinted assets must be fresh in the HTTP cache.** Chrome stores Early Hints preloads in its HTTP cache, and the page reads them from there. With `no-store`, no cache headers, or only an `ETag`, Chrome requests the asset a second time and the gain is lost. Only a `max-age` (or another freshness lifetime) lets the page reuse the preload.
+- **`max-age` must outlast the think time.** The preload has to still be fresh when the HTML arrives and the page asks for the asset. With `max-age=2`, `think` values above about 2000 ms plus the asset delay will make the preload stale before it is used. Raise `max-age` for longer think times.
+- **Request logging:** the origin logs each request when it arrives and when it finishes, with millisecond timestamps, the path, `sec-fetch-dest` and the elapsed time.
+
+Asset delays and cache lifetimes are set in `origin/server.ts`.
 
 ## Page content
 
+Current:
+
 - `<link rel="stylesheet" href="/assets/style.css">` in `<head>`, so it blocks rendering.
-- `<img src="/assets/hero.svg" width="…" height="…">` as the Largest Contentful Paint (LCP) element.
+- `<img src="/assets/hero.svg" width="1200" height="600">` as the Largest Contentful Paint (LCP) element.
+
+Still to add:
+
 - A banner that reads "Early Hints: ON" or "Early Hints: OFF", with a link that flips `eh` and keeps `think`.
-- A small inline timing readout showing:
-  - First Contentful Paint (FCP)
-  - LCP
-  - the start time of `style.css` compared with the start of the HTML response (`responseStart`)
+- A small inline timing readout showing First Contentful Paint (FCP), LCP, and the start time of `style.css` relative to the HTML response start (`responseStart`). It is rendered into the page so two tabs can be compared at a glance, and nothing is sent anywhere.
 
-The readout is rendered into the page so two tabs can be compared at a glance. Nothing is sent anywhere.
+## Setup
 
-## Verification
+Prerequisites:
 
-1. **Protocol check with curl**
+- Node.js
+- Go
+- xcaddy: `go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest`
 
-   ```
-   curl -sk --http2 -o /dev/null -D - "https://localhost:8443/?eh=1&think=800"
-   ```
+Build the custom Caddy binary from the repository root:
 
-   Expected: `HTTP/2 103` with a `link:` header, then `HTTP/2 200` about 800 ms later. Without `eh=1`, only the `200` appears. On Windows, use `-o NUL`.
+```
+xcaddy build v2.11.9 --with github.com/dmfischer/early-hints-demo/caddy/earlyhints=./caddy/earlyhints
+./caddy list-modules | grep early_hints     # should print http.handlers.early_hints
+```
 
-2. **Timing check in the origin log**
-   With hints on, the requests for `style.css` and `hero.svg` arrive *before* the HTML response finishes. With hints off, they arrive after it.
+The output is `caddy` (or `caddy.exe` on Windows) in the repository root, and is ignored by git.
 
-3. **Chrome DevTools Network panel**
-   With hints on, the Initiator column shows `early-hints`, and the CSS bar overlaps the document's waiting time in the waterfall.
+Trust Caddy's local certificate once:
 
-4. **On-page readout**
-   Expected FCP: about 1100 ms with hints off (think time plus CSS) and about 800 ms with hints on (the CSS finishes during think time).
-
-5. **Control case**
-   With `think=0` the gain should mostly disappear. This shows that the benefit depends on server think time.
-
-## Files
-
-| File | Change |
-|---|---|
-| `Caddyfile` | HTTPS site on :8443, `protocols h1 h2`, the `eh=1` matcher with the 103, `reverse_proxy` to the origin |
-| `origin/server.ts` | `think` delay on `/`, `/assets/*` routes with per-file delays, request logging |
-| `origin/index.html` | stylesheet, hero image, banner with toggle link, inline timing readout |
-| `origin/assets/style.css` | new |
-| `origin/assets/hero.svg` | new |
+```
+./caddy trust
+```
 
 ## Running
 
@@ -115,18 +122,45 @@ cd origin
 npm install
 npm run dev          # origin on http://127.0.0.1:3000
 
-# terminal 2, from the repo root
-caddy run            # reads ./Caddyfile, serves https://localhost:8443
+# terminal 2, from the repository root
+./caddy run          # reads ./Caddyfile, serves https://localhost:8443
 ```
 
-Then open these two URLs:
+Then open these two URLs, each in a fresh private window so no cached assets carry over:
 
 - `https://localhost:8443/?eh=0`
 - `https://localhost:8443/?eh=1`
 
+## Verification
+
+1. **Protocol check with curl**
+
+   ```
+   curl -sk --http2 -o /dev/null -D - -H "Sec-Fetch-Dest: document" "https://localhost:8443/?eh=1"
+   ```
+
+   Expected: `HTTP/2 103` with `link:` headers, then `HTTP/2 200` after the think time, with no `link:` header on the `200`. With `eh=0`, or without the `Sec-Fetch-Dest` header, only the `200` appears.
+
+   On Windows, use Git Bash's `curl` (or pass `-o NUL`). The built-in `curl.exe` has no HTTP/2 support and fails Caddy's certificate revocation check.
+
+2. **Origin log**
+   - Hints on: `style.css` and `hero.svg` are requested a few milliseconds after the page request, and each is requested **once**.
+   - Hints off: both are requested only after the HTML response finishes.
+   - An asset requested twice with hints on means the preload was not reused. Check its `Cache-Control`.
+
+3. **Chrome DevTools Network panel**
+   With hints on, the Initiator column shows `early-hints`, and the asset bars overlap the document's waiting time in the waterfall. Keep "Disable cache" off, because it bypasses the cache that preloads rely on.
+
+4. **Expected timings with the defaults** (think 1000 ms, CSS 1000 ms, image 500 ms)
+   - Hints off: first paint at about 2000 ms (think time, then CSS).
+   - Hints on: first paint at about 1000 ms, because the CSS and image finish during think time.
+
+5. **Control case**
+   With `?think=0` the gain should mostly disappear. This shows that the benefit depends on server think time.
+
 ## Out of scope
 
-- Learning hints from real traffic
+- Learning hints from real traffic or from the origin's `Link` headers
 - A separate hint service
 - Beacons, data collection and dashboards
 - Automatic A/B assignment

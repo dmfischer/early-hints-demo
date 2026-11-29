@@ -9,7 +9,17 @@
 
 # Caddy issues a certificate for localhost from its local CA automatically.
 # Run `caddy trust` once (as administrator) so browsers accept it.
+#
+# `early_hints` comes from the custom module in caddy/earlyhints, so this file
+# needs a Caddy binary built with xcaddy (see caddy/earlyhints/README.md).
 https://localhost:8443 {
 	# Do not add `encode`: it is known to swallow 103 Early Hints responses.
+
+	# Sends a 103 for GET page navigations with ?eh=1.
+	early_hints {
+		link "</assets/style.css>; rel=preload; as=style"
+		link "</assets/hero.svg>; rel=preload; as=image"
+	}
+
 	reverse_proxy 127.0.0.1:3000
 }
