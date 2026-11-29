@@ -8,7 +8,7 @@ Hints are sent only when all of these are true:
 - `Sec-Fetch-Dest` is `document` (a page navigation)
 - the toggle query parameter is `1` (`?eh=1` by default)
 
-The `Link` headers are removed again after the 103, so the final response is exactly what the origin sent.
+The `Link` headers are removed again after the 103, so the final response is exactly what the origin sent. This repository's `Caddyfile` sets `toggle_param fast`, so hints there are turned on with `?fast=1`.
 
 ## Caddyfile
 
@@ -25,15 +25,21 @@ Quote each `link` value, since it contains spaces and semicolons. Put each `link
 
 ### Cache busting (`cache_bust_param`)
 
-When `cache_bust_param` is set (for example to `run`) and the page URL has a valid value for it (`?eh=1&run=a1b2`), the module appends `run=a1b2` to the URL of every hinted link:
+When `cache_bust_param` is set (for example to `run`), every request gets a run ID, whether or not hints are sent:
+
+1. If the URL already has a valid value (`?run=a1b2`), it is kept and the URL is not changed.
+2. Otherwise the module generates a random ID (26 characters, A–Z and 2–7) and sets it on the request URL before passing it on. A missing or invalid value is replaced, so the origin always sees exactly one value.
+3. When hints are sent, the ID is appended to the URL of every hinted link:
 
 ```
 </assets/style.css?run=a1b2>; rel=preload; as=style
 ```
 
-The origin must put the same parameter on the asset URLs in its HTML, so the browser can match the page's requests to the preloads. Each new run ID therefore gives asset URLs that are not in the browser cache yet. The hinted assets can have a long `max-age` without later loads being served from cache.
+The origin reads `run` from the URL and must put the same parameter on the asset URLs in its HTML, so the browser can match the page's requests to the preloads. Each load therefore uses asset URLs that are not in the browser cache yet, and the hinted assets can have a long `max-age` without later loads being served from the cache. Pass a `run` value yourself to reuse it, for example to see a warm-cache load.
 
-Valid values match `[A-Za-z0-9_-]{1,64}`. Any other value is ignored and the links are sent unchanged, so a crafted query string cannot inject content into the `Link` header. The origin must apply the same rule so both sides agree.
+Valid values match `[A-Za-z0-9_-]{1,64}`. An invalid value is never copied into a `Link` header, so a crafted query string cannot inject content. The origin applies the same rule, but since the module always replaces invalid values, the origin only ever receives valid ones.
+
+Leave `cache_bust_param` out to turn cache busting off. URLs and links are then sent unchanged.
 
 ## Build
 
@@ -51,7 +57,7 @@ xcaddy build v2.11.9 --with github.com/dmfischer/early-hints-demo/caddy/earlyhin
 ./caddy run
 ```
 
-The `=./caddy/earlyhints` part makes xcaddy use the local source instead of downloading the module. Rebuild after any Go change. `caddy reload` only reloads the Caddyfile.
+The `=./caddy/earlyhints` part makes xcaddy use the local source instead of downloading the module. Rebuild after any Go change, then restart Caddy. `caddy reload` only reloads the Caddyfile and keeps running the old code.
 
 ## Tests
 
@@ -59,6 +65,14 @@ The `=./caddy/earlyhints` part makes xcaddy use the local source instead of down
 cd caddy/earlyhints
 go test ./...
 ```
+
+The tests cover:
+
+- adding the run ID to `Link` URLs
+- when hints are sent
+- keeping, generating and replacing run IDs
+- leaving URLs alone when cache busting is off
+- an end-to-end `ServeHTTP` check: the run ID in the 103 matches the one the origin receives, hints-off loads still get an ID, and `Link` does not leak into the final response
 
 ## Notes
 
