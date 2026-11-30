@@ -1,6 +1,17 @@
 import { chromium } from 'playwright';
+import { checkServer } from './checks.js';
 
-const url = 'https://localhost:8443/?fast=1&think=500';
+const BASE_URL = 'https://localhost:8443/';
+const url = new URL('?fast=1&think=500', BASE_URL).href;
+
+// Fail fast on a setup problem before launching a browser.
+try {
+  const links = await checkServer(BASE_URL);
+  console.log(`Preflight ok: Caddy sent a 103 with ${links.length} hints.`);
+} catch (error) {
+  console.error(`Preflight failed: ${(error as Error).message}`);
+  process.exit(1);
+}
 
 const browser = await chromium.launch();
 try {
