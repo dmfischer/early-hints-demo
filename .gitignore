@@ -30,3 +30,6 @@ Thumbs.db
 # Custom Caddy binary built with xcaddy
 /caddy.exe
 /caddy.exe~
+
+# Benchmark output
+bench/results/
