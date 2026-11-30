@@ -18,6 +18,7 @@ Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──▶ origin http
 | Origin with synthetic delays (HTML, CSS, image) and request logging | Done |
 | `early_hints` Caddy module with an on/off toggle (`?fast=1`) | Done |
 | Automatic per-load cache busting with generated run IDs | Done |
+| Playwright benchmark: hints off vs on across think times, with an HTML report | Done |
 | Page banner with toggle link and on-page timing readout | Not started |
 
 ## Repository layout
@@ -27,6 +28,7 @@ Browser ──h2/TLS──▶ Caddy https://localhost:8443 ──▶ origin http
 | `Caddyfile` | Caddy config: HTTPS site, `early_hints` block, reverse proxy to the origin |
 | `caddy/earlyhints/` | The `early_hints` Caddy module (Go), its tests and [README](caddy/earlyhints/README.md) |
 | `origin/` | Node + TypeScript origin server, page and assets |
+| `bench/` | Playwright benchmark that compares hints off and on (see [Benchmark](#benchmark)) |
 | `docs/mvp-plan.md` | [MVP plan](docs/mvp-plan.md): design, delays, verification steps |
 
 ## Prerequisites
@@ -91,6 +93,63 @@ With the default delays (think 1000 ms, CSS 1000 ms, image 500 ms), expect first
 - **Chrome DevTools:** the Network panel's Initiator column shows `early-hints` for the hinted assets.
 
 See [docs/mvp-plan.md](docs/mvp-plan.md) for full verification steps.
+
+## Benchmark
+
+`bench/` loads the page in headless Chromium with hints off and on at several server think times, then reports how much Early Hints improve LCP and FCP. The gain grows with think time until it reaches the CSS fetch time (1000 ms), then levels off, because hints can only save as much time as the hinted files take to download.
+
+![Benchmark report: median LCP with hints off and on, and the LCP gain levelling off at the 1000 ms CSS fetch time](docs/images/bench-report.png)
+
+### Prerequisites
+
+The origin and Caddy must be running (see [Running](#running)). Then install the benchmark's dependencies once:
+
+```
+cd bench
+npm install
+npx playwright install chromium
+```
+
+### Running it
+
+```
+cd bench
+npm run bench                                  # 10 loads per cell, about 5 minutes
+npm run bench -- --runs 3 --think 0,500,1000   # a quicker run
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--runs <n>` | `10` | Loads per (mode, think time) cell |
+| `--think <list>` | `0,250,500,1000,2000` | Comma-separated think times in ms (0 to 10000) |
+| `--url <base>` | `https://localhost:8443/` | Proxy base URL |
+| `--headed` | off | Show the Chromium window |
+| `--seed <n>` | random | Shuffle seed; reuse one from a report to repeat its load order |
+
+Before the sweep, the benchmark sends one request to check that Caddy and the origin are up and that a 103 arrives with run IDs in its links. If not, it stops with a message saying what's wrong.
+
+### How it measures
+
+- **A fresh browser context per load**, so every load starts with an empty cache.
+- **Shuffled load order**, so slow changes on the machine don't favour one mode.
+- **Its own run ID per load** (`run=b<timestamp>-<n>`), so any record can be found in the origin log.
+- **Medians**, so a few slow loads can't skew the result. The gain is median LCP off minus median LCP on.
+- **`initiatorType === 'early-hints'`** on the asset timings, which shows Chrome actually used the preload rather than only receiving the 103.
+
+### Output
+
+Each run writes two files to `bench/results/` (ignored by git), named by start time:
+
+- `<timestamp>.json`: one record per load, plus the run options, Chromium version and OS.
+- `<timestamp>.html`: the report. It opens with a double-click; the results are built into the page, and only Chart.js is loaded from a CDN. It shows the headline result, charts of LCP, LCP gain and FCP against think time, the summary table and sanity checks (all loads h2, 103s only on "on" loads, hints used, no asset downloaded twice).
+
+The terminal shows a progress line per load, then the summary table and the sanity checks.
+
+### Things to know when reading the results
+
+- **The delays are simulated on localhost** (CSS 1000 ms, image 500 ms), so the numbers show the mechanism, not real-world gains. It's one browser, headless by default.
+- **The LCP element is the page text, not the hero image.** Chrome leaves very simple images out of LCP, and `hero.svg` is tiny for its size on screen. The CSS blocks the first paint either way, so the gain is the same.
+- **A hinted asset's `startTime` is when the page asked for it**, not when the hint's download started, and its `transferSize` is 0 because it comes from the preload. `firstInterimResponseStart` shows when the 103 arrived.
 
 ## Things that break Early Hints
 
