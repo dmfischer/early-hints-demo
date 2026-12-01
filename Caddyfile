@@ -13,8 +13,6 @@
 # `early_hints` comes from the custom module in caddy/earlyhints, so this file
 # needs a Caddy binary built with xcaddy (see caddy/earlyhints/README.md).
 https://localhost:8443 {
-	# Do not add `encode`: it is known to swallow 103 Early Hints responses.
-
 	# Sends a 103 for GET page navigations with ?fast=1 (toggle_param).
 	# Every request gets a run ID (cache_bust_param): a valid ?run=<id> in the
 	# URL is kept, otherwise one is generated and added to the URL before it

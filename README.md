@@ -74,6 +74,7 @@ npm run dev        # origin on http://127.0.0.1:3000
 | `run=<id>` | Optional. Without it, Caddy generates a new run ID for every load. Pass one to reuse it, for example to see a warm-cache load. Allowed characters: letters, digits, `-`, `_` (up to 64); an invalid value is replaced with a generated one. |
 
 ### How cache busting works
+I noticed that on refresh a request with no early hints had the same load time as a request with early hints as the assets were fetched from the memory cache. Cache busting let's me force the request to only use early hints to fetch the assets.
 
 Every page load gets a run ID, with hints on or off. The `early_hints` module (`cache_bust_param run`) keeps a valid `?run=` from the URL, or generates a random one and adds it to the URL before the request reaches the origin. The module adds `?run=<id>` to every hinted URL, and the origin adds the same `?run=<id>` to the asset URLs in the HTML. Every load therefore uses asset URLs the browser hasn't seen, so nothing comes from the cache, while the preload still matches what the page asks for.
 
